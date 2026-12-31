@@ -67,9 +67,59 @@ function form(fields, submitText, onSubmit) {
 }
 
 /* ---------- Login dan beranda ---------- */
+const rupiah = v => new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(v || 0));
+
+function renderShell(i, contentEl, activeFile, titleText) {
+  document.body.classList.add('in-app');
+  const shell = el('div', null, { className: 'sp-shell' });
+  const sidebar = el('aside', null, { className: 'sp-sidebar' });
+
+  const brand = el('div', null, { className: 'sp-brand' });
+  brand.append(
+    el('div', 'AMS', { className: 'sp-badge-logo' }),
+    Object.assign(el('div'), { innerHTML: '<div class="sp-brand-title">SIPancarita</div><div class="sp-brand-sub">CV. Ananta Mandiri Sukses</div>' })
+  );
+  sidebar.append(brand);
+
+  const homeLink = el('a', 'Dashboard', { href: 'index.html', className: 'sp-nav-link' + (activeFile === 'index.html' ? ' active' : '') });
+  homeLink.prepend(el('i', null, { className: 'bi bi-speedometer2' }));
+  sidebar.append(homeLink, el('div', 'Menu Utama', { className: 'sp-nav-label' }));
+
+  for (const m of MENU) {
+    if (!m.tabs.some(t => allowed(i, t[0]))) continue;
+    const a = el('a', m.title, { href: m.file, className: 'sp-nav-link' + (activeFile === m.file ? ' active' : '') });
+    a.prepend(el('i', null, { className: 'bi bi-folder2-open' }));
+    sidebar.append(a);
+  }
+
+  const main = el('div', null, { className: 'sp-main' });
+  const topbar = el('div', null, { className: 'sp-topbar' });
+  const left = el('div');
+  left.append(el('h1', titleText), el('div', 'Malise Pacikombaja, Labakkang, Pangkep', { className: 'sp-sub' }));
+
+  const right = el('div', null, { className: 'sp-actions' });
+  const pill = el('span', ' CPPOB & HALAL AKTIF', { className: 'sp-pill-aktif' });
+  pill.prepend(el('i', null, { className: 'bi bi-check-circle' }));
+  right.append(
+    pill,
+    el('span', i.user.username, { className: 'sp-pill-user' }),
+    button('Ganti password', passwordView),
+    button('Keluar', async () => {
+      try { await api('logout'); } catch {}
+      sessionStorage.clear(); token = ''; loginView(); say('Anda sudah keluar.');
+    })
+  );
+  topbar.append(left, right);
+  main.append(topbar, contentEl);
+  shell.append(sidebar, main);
+  app.replaceChildren(shell);
+}
+
 function loginView() {
+  document.body.classList.remove('in-app');
   document.getElementById('who').textContent = '';
-  app.replaceChildren(el('h1', 'Masuk'), form([
+  const box = el('div', null, { className: 'sp-login-box' });
+  box.append(el('h1', 'Masuk · Si Pancarita'), form([
     { name: 'username', label: 'Nama pengguna', required: true },
     { name: 'password', label: 'Kata sandi', type: 'password', required: true }
   ], 'Masuk', async d => {
@@ -77,7 +127,201 @@ function loginView() {
     token = r.token; sessionStorage.setItem('sp_session_token', token);
     await start();
   }), msg);
+  app.replaceChildren(box);
 }
+
+async function info() {
+  const saved = sessionStorage.getItem('sp_info');
+  if (saved) return JSON.parse(saved);
+  const user = await api('me');
+  if (user.mustChangePassword) return { user };
+  const boot = await api('bootstrap');
+  const data = { user, sheets: boot.categories.flatMap(c => c.sheets), boot };
+  sessionStorage.setItem('sp_info', JSON.stringify(data));
+  return data;
+}
+
+function homeView(i) {
+  const boot = i.boot || {};
+  const fin = boot.finance || {};
+  const rev = Number(fin.revenue || 0), hpp = Number(fin.hpp || 0), ops = Number(fin.ops || 0);
+  const gross = rev - hpp, net = gross - ops;
+
+  const wrap = el('div');
+
+  // 4 KPI Cards
+  const kpis = el('div', null, { className: 'sp-grid-4' });
+  const kpiCard = (label, val, cls, accent) => {
+    const c = el('div', null, { className: 'card-kpi' + (accent ? ' accent-merah' : '') });
+    c.append(el('div', label, { className: 'kpi-label' }), el('div', val, { className: 'kpi-val ' + (cls || '') }));
+    return c;
+  };
+  kpis.append(
+    kpiCard('Pendapatan Bulan Ini', rupiah(rev), '', false),
+    kpiCard('HPP & Pembelian', rupiah(hpp), 'merah', true),
+    kpiCard('Laba Bersih', rupiah(net), net >= 0 ? 'hijau' : 'merah', false),
+    kpiCard('Batch Produksi', `${boot.totalBatch ?? 0} Batch`, '', true)
+  );
+  wrap.append(kpis);
+
+  // Alert Stok & Laba Rugi
+  const row2 = el('div', null, { className: 'sp-grid-2' });
+  const alertCard = el('div', null, { className: 'card-kpi accent-merah' });
+  alertCard.append(el('h3', 'Peringatan Stok Minimum', { style: 'margin:0 0 10px;font-size:15px;color:#0f2454' }));
+  const alerts = boot.stockAlerts || [];
+  if (!alerts.length) {
+    alertCard.append(el('p', 'Seluruh stok aman atau belum ada peringatan.', { style: 'color:#15803d;font-size:13px;margin:0' }));
+  } else {
+    alerts.forEach(a => {
+      const r = el('div', null, { style: 'display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #e2e8f0;font-size:13px' });
+      r.append(el('span', a.nama_barang || '-'), el('span', `${a.stok ?? 0} ${a.satuan || ''}`, { className: 'badge-danger' }));
+      alertCard.append(r);
+    });
+  }
+
+  const lrCard = el('div', null, { className: 'card-kpi' });
+  lrCard.append(el('h3', 'Ringkasan Laba Rugi', { style: 'margin:0 0 10px;font-size:15px;color:#0f2454' }));
+  const lrTbl = el('table', null, { className: 'sp-table' });
+  const lrBody = el('tbody');
+  [
+    ['Pendapatan Penjualan', rupiah(rev), 'col-harga'],
+    ['(-) Pembelian / HPP Bahan', rupiah(hpp), 'col-stok'],
+    ['Laba Kotor', rupiah(gross), 'col-harga'],
+    ['(-) Biaya Operasional', rupiah(ops), 'col-stok'],
+    ['Laba Bersih', rupiah(net), 'col-harga']
+  ].forEach(([l, v, c]) => {
+    const tr = el('tr');
+    tr.append(el('td', l), el('td', v, { className: c }));
+    lrBody.append(tr);
+  });
+  lrTbl.append(lrBody);
+  lrCard.append(lrTbl);
+  row2.append(alertCard, lrCard);
+  wrap.append(row2);
+
+  // Bahan Baku & Chart 7 Hari
+  const row3 = el('div', null, { className: 'sp-grid-2' });
+  const bbCard = el('div', null, { className: 'card-kpi' });
+  bbCard.append(el('h3', 'Stok Bahan Baku & Kemasan', { style: 'margin:0 0 10px;font-size:15px;color:#0f2454' }));
+  (boot.rawMaterials || []).forEach(bb => {
+    const s = Number(bb.stok || 0), min = Number(bb.stok_minimum || 0);
+    const pct = Math.min(100, Math.round((s / Math.max(min * 4, s, 1)) * 100));
+    const cls = s <= min ? 'danger' : (pct < 45 ? 'warn' : '');
+    const r = el('div', null, { className: 'stok-row' });
+    const h = el('div', null, { className: 'stok-head' });
+    h.append(el('span', bb.nama_barang || ''), el('strong', `${s.toLocaleString('id-ID')} ${bb.satuan || ''}`));
+    const track = el('div', null, { className: 'progress-track' });
+    track.append(el('div', null, { className: 'progress-fill ' + cls, style: `width:${pct}%` }));
+    r.append(h, track); bbCard.append(r);
+  });
+
+  const chCard = el('div', null, { className: 'card-kpi accent-merah' });
+  chCard.append(el('h3', 'Barang Masuk & Keluar (7 Hari)', { style: 'margin:0 0 10px;font-size:15px;color:#0f2454' }));
+  const canvas = el('canvas', null, { height: 170 });
+  chCard.append(canvas);
+  row3.append(bbCard, chCard);
+  wrap.append(row3);
+
+  // Log Mutasi Terbaru
+  const mutCard = el('div', null, { className: 'card-kpi', style: 'margin-bottom:16px' });
+  mutCard.append(el('h3', 'Log Barang Masuk & Keluar Terbaru', { style: 'margin:0 0 10px;font-size:15px;color:#0f2454' }));
+  const mutWrap = el('div', null, { className: 'sp-table-wrap' });
+  const mutTbl = el('table', null, { className: 'sp-table' });
+  mutTbl.innerHTML = '<thead><tr><th>Tanggal</th><th>Jenis</th><th>Barang</th><th style="text-align:right">Jumlah</th><th>Keterangan</th></tr></thead>';
+  const mutBody = el('tbody');
+  (boot.recentMutations || []).forEach(m => {
+    const isIn = m.jenis === 'masuk';
+    const tr = el('tr');
+    const jenisTd = el('td');
+    jenisTd.append(el('span', isIn ? 'Masuk' : 'Keluar', { className: isIn ? 'badge-biru' : 'badge-danger' }));
+    tr.append(
+      el('td', m.tanggal || ''),
+      jenisTd,
+      el('td', m.nama_barang || ''),
+      el('td', `${m.jumlah ?? 0} ${m.satuan || ''}`, { className: isIn ? 'col-harga' : 'col-stok' }),
+      el('td', m.keterangan || '-')
+    );
+    mutBody.append(tr);
+  });
+  mutTbl.append(mutBody); mutWrap.append(mutTbl); mutCard.append(mutWrap);
+  wrap.append(mutCard);
+
+  // Produk Siap Jual per Varian
+  const groups = boot.productGroups || {};
+  const grpKeys = Object.keys(groups);
+  if (grpKeys.length) {
+    wrap.append(el('h3', 'Stok Produk Siap Jual (Per Varian)', { style: 'margin:6px 0 10px;font-size:16px;color:#0f2454' }));
+    const pGrid = el('div', null, { className: 'sp-grid-3' });
+    grpKeys.forEach(kat => {
+      const c = el('div', null, { className: 'card-kpi' });
+      c.append(el('h4', kat, { style: 'margin:0 0 8px;font-size:14px;color:#0f2454' }));
+      const t = el('table', null, { className: 'sp-table' });
+      t.innerHTML = '<thead><tr><th>Varian</th><th>Isi</th><th style="text-align:right">Harga</th><th style="text-align:right">Stok</th></tr></thead>';
+      const tb = el('tbody');
+      groups[kat].forEach(p => {
+        const tr = el('tr');
+        tr.append(
+          el('td', p.varian || ''),
+          el('td', `${p.isi_per_bal || 1} bks`),
+          el('td', rupiah(p.harga), { className: 'col-harga' }),
+          el('td', `${p.stok || 0} ${p.satuan || 'bal'}`, { className: 'col-stok' })
+        );
+        tb.append(tr);
+      });
+      t.append(tb); c.append(t); pGrid.append(c);
+    });
+    wrap.append(pGrid);
+  }
+
+  wrap.append(msg);
+  renderShell(i, wrap, 'index.html', 'Dashboard Operasional & Keuangan');
+
+  if (typeof Chart !== 'undefined') {
+    const ch = boot.chart7d || { labels: [], masuk: [], keluar: [] };
+    new Chart(canvas, {
+      type: 'bar',
+      data: {
+        labels: ch.labels,
+        datasets: [
+          { label: 'Barang Masuk', data: ch.masuk, backgroundColor: 'rgba(30, 64, 175, 0.88)', borderRadius: 6 },
+          { label: 'Barang Keluar', data: ch.keluar, backgroundColor: 'rgba(220, 38, 38, 0.88)', borderRadius: 6 }
+        ]
+      },
+      options: { responsive: true, plugins: { legend: { position: 'top' } }, scales: { y: { beginAtZero: true } } }
+    });
+  }
+}
+
+function menuView(i) {
+  const m = MENU.find(x => x.file === PAGE);
+  const tabs = el('nav', null, { className: 'tabs' }), body = el('div'), content = el('div');
+  const list = m.tabs.filter(t => allowed(i, t[0]));
+  for (const [key, title] of list) {
+    const b = button(title, () => {
+      tabs.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      say(''); key === '@akun' ? accounts(body, i) : table(body, key, title);
+    });
+    tabs.append(b);
+  }
+  content.append(tabs, msg, body);
+  renderShell(i, content, PAGE, m.title);
+  if (list.length) tabs.firstChild.click(); else say('Anda tidak punya akses ke menu ini.');
+}
+
+async function start() {
+  if (!token) return PAGE === 'index.html' ? loginView() : location.replace('index.html');
+  try {
+    if (PAGE === 'index.html') sessionStorage.removeItem('sp_info');
+    const i = await info();
+    if (i.user.mustChangePassword) return PAGE === 'index.html' ? passwordView() : location.replace('index.html');
+    PAGE === 'index.html' ? homeView(i) : menuView(i);
+  } catch (e) {
+    if (!sessionStorage.getItem('sp_session_token')) { token = ''; loginView(); }
+    else app.replaceChildren(msg, button('Coba lagi', () => location.reload()));
+    say(e.message);
+  }
+}
+start();
 
 function passwordView() {
   say('');
